@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="zh-CN">
 <head>
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; connect-src https://api.open-meteo.com/v1/forecast; form-action 'none'; base-uri 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#931930">
@@ -5220,12 +5220,39 @@ html:has(#modal[open]) body.exploring #explorer .g-scroll::-webkit-scrollbar-thu
     const opened = Date.now();
     const campusTime = (ms)=>new Date(ms + 8 * 3600000).toISOString().slice(0, 16).replace('T', ' ');
     const base = campusTime(opened).slice(0, 10);
+    const dayMs = 86400000;
+    const moment = (day, time)=>Date.parse(base + 'T' + time + ':00+08:00') + day * dayMs;
+    const event = (id)=>catalog.find((e)=>e.id === id);
+    const firstDates = new Map();
+    if (window.sampleData.pages) {
+        const url = window.location;
+        const selected = new URLSearchParams(url.hash.slice(1)).get('event');
+        const date = new URLSearchParams(url.search).get('date');
+        const requested = date === null ? null : Date.parse(date);
+        const validDate = /^\d{4}-\d\d-\d\d$/.test(date) && Number.isFinite(requested) && new Date(requested).toISOString().slice(0, 10) === date;
+        const origin = Date.UTC(2027, 0, 1);
+        const today = Date.parse(base);
+        for (const e of catalog){
+            const first = origin + e.day * dayMs;
+            firstDates.set(e.id, new Date(first).toISOString().slice(0, 10));
+            const pinned = selected === e.id && (date === null || validDate && requested >= first && (requested - first) % (7 * dayMs) === 0);
+            const next = first + Math.max(0, Math.ceil((today - first) / (7 * dayMs))) * 7 * dayMs;
+            let day = ((pinned ? requested ?? first : next) - today) / dayMs;
+            if (!pinned && opened >= moment(day, e.end)) day += 7;
+            for (const key of [
+                'limitDay',
+                'openDay'
+            ]){
+                if (e[key] != null) e[key] += day - e.day;
+            }
+            e.day = day;
+        }
+    }
     for (const { roster } of Object.values(rosters)){
         roster.forEach((entry, index)=>{
             entry.created = campusTime(opened - (roster.length - index) * 5 * 60000);
         });
     }
-    const event = (id)=>catalog.find((e)=>e.id === id);
     let uid = 20000;
     const ledger = [], notices = [];
     let noticeId = 0;
@@ -5241,7 +5268,6 @@ html:has(#modal[open]) body.exploring #explorer .g-scroll::-webkit-scrollbar-thu
         });
         if (notices.length > 50) notices.pop();
     }
-    const moment = (day, time)=>Date.parse(base + 'T' + time + ':00+08:00') + day * 86400000;
     function student() {
         const mine = [], counts = {};
         for (let [eventId, r] of Object.entries(rosters)){
@@ -5397,14 +5423,21 @@ html:has(#modal[open]) body.exploring #explorer .g-scroll::-webkit-scrollbar-thu
             ai: false
         };
     }
+    function activityPath(id, original = false) {
+        const row = event(id);
+        if (!row) return '';
+        const date = original ? firstDates.get(id) : campusTime(moment(row.day, '00:00')).slice(0, 10);
+        return '?date=' + date + '#event=' + encodeURIComponent(id);
+    }
     function activityLink(id, location) {
-        if (!window.sampleData.pages || !event(id) || location.protocol !== 'https:' || !/^[a-z0-9-]+\.github\.io$/i.test(location.hostname) || !/^\/-\/(?:index\.html)?$/.test(location.pathname)) return '';
-        return 'https://' + location.hostname + '/-/#event=' + encodeURIComponent(id);
+        if (!window.sampleData.pages || !event(id) || location.protocol !== 'https:' || location.hostname !== 'jysaofree.github.io' || !/^\/shanhaiji-web\/(?:index\.html)?$/.test(location.pathname)) return '';
+        return 'https://jysaofree.github.io/shanhaiji-web/' + activityPath(id);
     }
     window.tideDemo = {
         api,
         admin,
         photos,
+        activityPath,
         activityLink,
         pages: window.sampleData.pages === true
     };
@@ -12647,7 +12680,7 @@ html:has(#modal[open]) body.exploring #explorer .g-scroll::-webkit-scrollbar-thu
             traceFrame = requestAnimationFrame(tick);
         }
         let overlay = null;
-        let routeCenter = null, trip = null, style = view.dataset.basemap || 'aerial';
+        let routeCenter = null, trip = null, tripView = null, style = view.dataset.basemap || 'aerial';
         const streets = window.Atlas?.painter(canvas, redraw, ()=>{
             basemap('atlas');
             view.dispatchEvent(new CustomEvent('map:offline'));
@@ -13336,7 +13369,8 @@ html:has(#modal[open]) body.exploring #explorer .g-scroll::-webkit-scrollbar-thu
             contactBox = null;
             tap = null;
             cancelSlide();
-            const oldCenter = center, wasFit = !trip && cam && Math.abs(cam.z - fit(cam.angle, cam.pitch)) < .001;
+            const oldCenter = center, priorView = tripView || cam;
+            const wasFit = priorView && Math.abs(priorView.z - fit(priorView.angle, priorView.pitch)) < .001;
             W = view.clientWidth;
             J = view.clientHeight;
             dpr = Math.min(devicePixelRatio || 1, 2);
@@ -13360,6 +13394,7 @@ html:has(#modal[open]) body.exploring #explorer .g-scroll::-webkit-scrollbar-thu
             base = Math.max(.24, Math.min((W - edge) / (mobile ? 603 : 674), (J - bottom) / (short ? 420 : mobile ? 520 : 564)));
             if (!cam) cam = initial();
             else if (prior !== base || oldCenter[0] !== center[0] || oldCenter[1] !== center[1]) {
+                if (tripView) tripView.z = wasFit ? fit(tripView.angle, tripView.pitch) : tripView.z / prior * base;
                 const target = framing;
                 stop();
                 framing = target;
@@ -13368,14 +13403,20 @@ html:has(#modal[open]) body.exploring #explorer .g-scroll::-webkit-scrollbar-thu
                     ...target()
                 });
                 else {
-                    cam.z = wasFit ? fit(cam.angle, cam.pitch) : cam.z / prior * base;
+                    cam.z = !trip && wasFit ? fit(cam.angle, cam.pitch) : cam.z / prior * base;
                     bound(cam);
                 }
             }
             redraw();
         }
         let reentry;
-        function clearTrip() {
+        function startTrip(points) {
+            tripView ??= {
+                ...cam
+            };
+            trip = points;
+        }
+        function clearTrip(replacing = false) {
             if (!trip) return;
             const showPins = trip.length > 1;
             stop();
@@ -13403,7 +13444,10 @@ html:has(#modal[open]) body.exploring #explorer .g-scroll::-webkit-scrollbar-thu
                     easing: 'ease-out'
                 });
             }
-            $('#ribbon').hidden = true;
+            if (!replacing) {
+                tripView = null;
+                $('#ribbon').hidden = true;
+            }
         }
         const reset = ()=>{
             clearTrip();
@@ -13431,7 +13475,10 @@ html:has(#modal[open]) body.exploring #explorer .g-scroll::-webkit-scrollbar-thu
             return ribbon.offsetHeight ? ribbon.offsetTop + ribbon.offsetHeight + 12 : 0;
         }
         function place(point) {
-            clearTrip();
+            clearTrip(true);
+            startTrip([
+                point
+            ]);
             fly(()=>{
                 const z = Math.max(1.9, base * 1.55);
                 const dy = Math.max(0, ribbonBottom() - center[1]) / (z * Math.cos(cam.pitch));
@@ -13441,9 +13488,6 @@ html:has(#modal[open]) body.exploring #explorer .g-scroll::-webkit-scrollbar-thu
                     z
                 };
             });
-            trip = [
-                point
-            ];
             redraw();
         }
         function measureRoute() {
@@ -13491,7 +13535,7 @@ html:has(#modal[open]) body.exploring #explorer .g-scroll::-webkit-scrollbar-thu
             reentry = null;
             removePicker?.();
             section = routeCenter = null;
-            trip = points;
+            startTrip(points);
             view.dataset.tracing = String(points.length > 1);
             removePicker = window.Atlas.routePicker?.($('#ribbon'), points, (leg)=>{
                 const { angle, pitch } = cam;
@@ -13502,8 +13546,10 @@ html:has(#modal[open]) body.exploring #explorer .g-scroll::-webkit-scrollbar-thu
             previewTrip();
             fly(()=>routeView(0, 0), 620);
         }
-        function dropTrip() {
+        function dropTrip({ restore = false } = {}) {
+            const prior = tripView;
             clearTrip();
+            if (restore && prior) cam = bound(prior);
             redraw();
         }
         function locate(e) {
@@ -19451,7 +19497,7 @@ window.createStudio = ({ escapeText: h, option, icon })=>{
             -3,
             1
         ];
-        const lift = cam.z * Math.sin(cam.pitch);
+        const lift = cam.z * Math.sin(cam.pitch), flat = Math.cos(cam.pitch);
         const footprint = radius / cam.z;
         const speed = {
             drizzle: 1.5,
@@ -19459,6 +19505,10 @@ window.createStudio = ({ escapeText: h, option, icon })=>{
             shower: 3.2,
             storm: 4.1
         }[mode];
+        const drift = z * .1 * speed / Math.max(3.2, .8 * Math.hypot(wx, wy));
+        const sin = Math.sin(cam.angle), cos = Math.cos(cam.angle);
+        const dx = (cos * wx - sin * wy) * drift * lift;
+        const dy = (z + (sin * wx + cos * wy) * flat * drift) * lift;
         const pulse = mode === 'shower' ? .57 + .43 * Math.sin(time * 2.8 + seed) : 1;
         const density = air?.precip === undefined ? 1 : clamp(.42 + air.precip * .73, .35, 1.35);
         const count = Math.min(rainPaths.length, Math.round((13 + speed * 13) * pulse * density));
@@ -19470,26 +19520,24 @@ window.createStudio = ({ escapeText: h, option, icon })=>{
             const [a, b, delay] = rainPaths[i];
             const phase = (time * (.65 + delay * .41) * speed + delay + seed * .61) % 1.16;
             const upwindX = x + a * footprint * .69, upwindY = y + b * footprint * .49;
-            const drift = z / (2.2 * speed);
-            const hitX = upwindX + wx * drift, hitY = upwindY + wy * drift;
+            const [px, py] = project(upwindX + wx * drift, upwindY + wy * drift);
             if (phase > 1) {
                 const ring = (phase - 1) / .16;
                 rings.push([
-                    ...project(hitX, hitY),
+                    px,
+                    py,
                     ring
                 ]);
                 continue;
             }
+            if (!lift) continue;
             const tail = Math.max(0, phase - (.043 + speed * .019));
-            const [sx, sy] = project(upwindX + wx * drift * tail, upwindY + wy * drift * tail);
-            const [ex, ey] = project(upwindX + wx * drift * phase, upwindY + wy * drift * phase);
-            c.moveTo(sx, sy - z * lift * (1 - tail));
-            c.lineTo(ex, ey - z * lift * (1 - phase));
+            c.moveTo(px - dx * (1 - tail), py - dy * (1 - tail));
+            c.lineTo(px - dx * (1 - phase), py - dy * (1 - phase));
         }
         c.lineWidth = mode === 'drizzle' ? .6 : Math.min(1.7, .65 + cam.z * .6);
         c.strokeStyle = mode === 'storm' ? '#cbe7ffb0' : '#dceff5a6';
         c.stroke();
-        const flat = Math.cos(cam.pitch);
         for (const [px, py, ring] of rings){
             const r = .7 + ring * ringRadius;
             c.globalAlpha = alpha * (1 - ring) * .66;
@@ -19730,7 +19778,7 @@ window.createStudio = ({ escapeText: h, option, icon })=>{
         const a = atmosphere?.getContext('2d');
         const modal = document.getElementById?.('modal');
         let painted = false, pinching = false, mode, W, H, dpr, frame = 0, timer = 0, seed = 1406;
-        let camera, light = demoLight, air, airTime = 0;
+        let camera, rainOrigin, light = demoLight, air, airTime = 0;
         let lastFrame = null, animationTime = 0;
         const drift = {
             x: 0,
@@ -19859,51 +19907,94 @@ window.createStudio = ({ escapeText: h, option, icon })=>{
                 wind: .51
             }
         };
-        const tips = new Float32Array(particles.length * 4);
+        const parallax = [
+            1.025,
+            1.15,
+            1.36
+        ], tips = [];
+        function scatter(n) {
+            n = Math.imul(n ^ n >>> 16, 0x7feb352d);
+            n = Math.imul(n ^ n >>> 15, 0x846ca68b);
+            return (n ^ n >>> 16) >>> 0;
+        }
         function precipitation(t) {
             if (mode === 'snow') return snowfall(t);
+            if (!camera) return false;
+            const { x: cx, y: cy, z, pitch, angle } = camera;
+            const [ox, oy] = rainOrigin;
+            const sin = Math.sin(angle), cos = Math.cos(angle), flat = Math.cos(pitch);
             const { density, rate, tail, wind } = rainProfiles[mode];
             const drizzle = mode === 'drizzle';
             const amount = air?.precip;
             const intensity = amount === undefined ? 1 : .75 + Math.min(.9, amount * .4);
-            const gust = air?.wind ? .64 + Math.min(1, Math.hypot(...air.wind) / 12) : 1;
-            const count = Math.min(particles.length, Math.round((W * H / density + (drizzle ? 32 : 60)) * intensity));
+            const count = Math.min(210, (W * H / density + (drizzle ? 32 : 60)) * intensity);
+            const area = W * H * parallax.length / (count * flat);
+            const [wx, wy] = air?.wind ?? [
+                -3,
+                1
+            ];
+            const lean = wind * (cos * wx - sin * wy) / Math.max(3.2, .68 * Math.hypot(wx, wy));
             const time = mode === 'shower' ? t + 310 * Math.sin(t / 700) : t;
-            c.lineCap = 'round';
-            for(let j = 0; j < 3; j++){
-                const depth = (j + 1) / 3;
-                let n = 0;
-                for(let i = j; i < count; i += 3){
-                    const [a, b, r] = particles[i];
-                    const speed = rate * (.34 + depth * .8 + r * .2);
-                    const length = tail * (.35 + depth * .55 + r * .2);
-                    const slope = wind * gust * (.85 + r * .3);
-                    const distance = H + length;
-                    const phase = b + time * speed / distance, pass = Math.floor(phase);
-                    const y = (phase - pass) * distance, anchor = (a + pass * .618034) % 1;
-                    const x = (anchor * W + (distance - y) * slope + tail) % (W + 2 * tail) - tail;
-                    tips[n++] = x;
-                    tips[n++] = y;
-                    tips[n++] = length * slope;
-                    tips[n++] = length;
+            c.lineCap = 'butt';
+            for(let j = 0; j < parallax.length; j++){
+                const depth = (j + 1) / parallax.length, scale = z * parallax[j];
+                const target = area / (scale * scale);
+                const level = Math.floor(Math.log2(target)), fine = 2 ** level;
+                const weight = 2 * fine / target - 1;
+                for(let k = 0; k < 2; k++){
+                    const opacity = k ? 1 - weight : weight;
+                    if (opacity < 1 / 255) continue;
+                    const cell = Math.sqrt(k ? 2 * fine : fine), unit = scale * cell;
+                    const zoom = unit / Math.sqrt(area), span = 180 + depth * 70;
+                    const fall = span * zoom * (.84 + .3 * Math.sin(pitch));
+                    const u = (W / 2 - ox) / unit, v = ((H + fall) / 2 - oy) / (unit * flat);
+                    const x0 = cx / cell + cos * u + sin * v, y0 = cy / cell - sin * u + cos * v;
+                    const hw = (W / 2 + 2 + Math.abs(lean) * fall * 1.1) / unit, hh = ((H + fall) / 2 + 2) / (unit * flat);
+                    const rx = Math.abs(cos) * hw + Math.abs(sin) * hh, ry = Math.abs(sin) * hw + Math.abs(cos) * hh;
+                    const salt = Math.imul((level + k) * 3 + j, 0xc2b2ae3d);
+                    let n = 0;
+                    for(let row = Math.floor(y0 - ry); row <= y0 + ry; row++){
+                        for(let col = Math.floor(x0 - rx); col <= x0 + rx; col++){
+                            const id = scatter(salt + Math.imul(col, 0x9e3779b1) + Math.imul(row, 0x85ebca77));
+                            const r = (id & 65535) / 65536;
+                            const cycle = (id >>> 16) / 65536 + time * rate * (.34 + depth * .8 + r * .2) / span;
+                            const pass = Math.floor(cycle), phase = cycle - pass;
+                            const offset = scatter(id + Math.imul(pass, 0x9e3779b1));
+                            const dx = (col + (offset & 65535) / 65536) * cell - cx;
+                            const dy = (row + (offset >>> 16) / 65536) * cell - cy;
+                            const height = (1 - phase) * fall, slope = lean * (.9 + r * .2);
+                            const x = ox + scale * (cos * dx - sin * dy) - slope * height;
+                            const y = oy + scale * flat * (sin * dx + cos * dy) - height;
+                            const length = Math.min(phase * fall, tail * (.35 + depth * .55 + r * .2) * zoom * Math.min(1, phase * 9, (1 - phase) * 9));
+                            const pad = 2 + Math.abs(length * slope);
+                            if (length < .5 || x < -pad || x > W + pad || y < -2 || y > H + length + 2) continue;
+                            tips[n++] = x;
+                            tips[n++] = y;
+                            tips[n++] = -length * slope;
+                            tips[n++] = length;
+                        }
+                    }
+                    trails(n, depth, opacity, drizzle);
                 }
-                c.beginPath();
-                for(let k = 0; k < n; k += 4){
-                    c.moveTo(tips[k] + tips[k + 2], tips[k + 1] - tips[k + 3]);
-                    c.lineTo(tips[k], tips[k + 1]);
-                }
-                c.strokeStyle = 'rgba(189,227,250,' + (.24 + depth * .36) + ')';
-                c.lineWidth = drizzle ? .85 + depth * .45 : .6 + depth * .95;
-                c.stroke();
-                c.beginPath();
-                for(let k = 0; k < n; k += 4){
-                    c.moveTo(tips[k] + tips[k + 2] * .36, tips[k + 1] - tips[k + 3] * .36);
-                    c.lineTo(tips[k], tips[k + 1]);
-                }
-                c.strokeStyle = 'rgba(242,253,255,' + (.45 + depth * .48) + ')';
-                c.stroke();
             }
             return true;
+        }
+        function trails(n, depth, opacity, drizzle) {
+            c.beginPath();
+            for(let k = 0; k < n; k += 4){
+                c.moveTo(tips[k] + tips[k + 2], tips[k + 1] - tips[k + 3]);
+                c.lineTo(tips[k], tips[k + 1]);
+            }
+            c.strokeStyle = 'rgba(189,227,250,' + opacity * (.21 + depth * .31) + ')';
+            c.lineWidth = drizzle ? .85 + depth * .45 : .6 + depth * .95;
+            c.stroke();
+            c.beginPath();
+            for(let k = 0; k < n; k += 4){
+                c.moveTo(tips[k] + tips[k + 2] * .36, tips[k + 1] - tips[k + 3] * .36);
+                c.lineTo(tips[k], tips[k + 1]);
+            }
+            c.strokeStyle = 'rgba(242,253,255,' + opacity * (.38 + depth * .47) + ')';
+            c.stroke();
         }
         function nightLights(t) {
             const { x: cx, y: cy, z, pitch } = camera;
@@ -19968,7 +20059,7 @@ window.createStudio = ({ escapeText: h, option, icon })=>{
             }
             const previous = lastFrame ?? now;
             lastFrame = Math.max(previous, now);
-            const delta = lastFrame - previous;
+            const delta = rainProfiles[mode] ? Math.min(64, lastFrame - previous) : lastFrame - previous;
             animationTime += delta;
             if (air?.wind) {
                 const elapsed = Math.min(.25, delta / 1000);
@@ -19984,7 +20075,7 @@ window.createStudio = ({ escapeText: h, option, icon })=>{
             root.campusSky(a, project, camera, light, t / 1000, W, H, mode, scene.dataset?.mode === 'moon', air, air?.wind ? drift : null);
         }
         function tick(now) {
-            if ((mode === 'cloud' || mode === 'fog') && cameraPending?.()) {
+            if ((mode === 'cloud' || mode === 'fog' || rainProfiles[mode]) && cameraPending?.()) {
                 frame = requestAnimationFrame(paint);
                 return;
             }
@@ -20038,7 +20129,9 @@ window.createStudio = ({ escapeText: h, option, icon })=>{
             if (scene.dataset?.weatherOverlay) next = scene.dataset.weatherOverlay;
             const resized = W !== w || H !== h || dpr !== ratio;
             const changed = next !== mode || resized || air !== weather;
-            const projectionChanged = pose && (!camera || pose.x !== camera.x || pose.y !== camera.y || pose.z !== camera.z || pose.angle !== camera.angle || pose.pitch !== camera.pitch) || sun && light !== sun || pinching !== lowResolution;
+            const view = pose || camera;
+            const origin = view && rainProfiles[next] ? project(view.x, view.y, view) : null;
+            const projectionChanged = pose && (!camera || pose.x !== camera.x || pose.y !== camera.y || pose.z !== camera.z || pose.angle !== camera.angle || pose.pitch !== camera.pitch) || origin && (!rainOrigin || origin[0] !== rainOrigin[0] || origin[1] !== rainOrigin[1]) || sun && light !== sun || pinching !== lowResolution;
             if (resized && atmosphere) {
                 atmosphere.width = Math.round(w * ratio);
                 atmosphere.height = Math.round(h * ratio);
@@ -20051,10 +20144,10 @@ window.createStudio = ({ escapeText: h, option, icon })=>{
             camera = pose ? {
                 ...pose
             } : camera;
+            rainOrigin = origin;
             light = sun || demoLight;
             air = weather;
-            if (changed || projectionChanged && !rainProfiles[mode]) refresh();
-            else if (projectionChanged && a && visible()) paintAir(motionTime(performance.now()));
+            if (changed || projectionChanged) refresh();
         };
     }
     root.campusWeather = {
@@ -21542,7 +21635,9 @@ window.createStudio = ({ escapeText: h, option, icon })=>{
         }
         if (valid) return;
         active = null;
-        camera.dropTrip();
+        camera.dropTrip({
+            restore: true
+        });
         ribbon.replaceChildren();
         toast('转场信息已变更，请返回转场检查重新选择');
     }
@@ -21643,7 +21738,9 @@ window.createStudio = ({ escapeText: h, option, icon })=>{
             };
             back.onclick = ()=>{
                 active = null;
-                camera.dropTrip();
+                camera.dropTrip({
+                    restore: true
+                });
                 switchTo('mine', 'journey');
                 const section = document.querySelector('#journey');
                 const card = plan && pairCard(section, ...plan);
@@ -21660,7 +21757,9 @@ window.createStudio = ({ escapeText: h, option, icon })=>{
             };
             ribbon.querySelector('#removePath').onclick = ()=>{
                 active = null;
-                camera.reset();
+                camera.dropTrip({
+                    restore: true
+                });
                 document.querySelector('#finder').focus({
                     preventScroll: true
                 });
@@ -22993,6 +23092,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
             });
             if (cluster) $('#guideList').setAttribute('aria-label', '返回附近的地点');
             if (restore) {
+                restore.view?.();
                 root.querySelector('.g-sources').open = restore.sources;
                 const steps = root.querySelector('#guideSteps details');
                 if (steps) steps.open = restore.steps;
@@ -23256,6 +23356,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
             if (b.id === 'guideRoute') {
                 reader?.cancel();
                 back = {
+                    view: camera.bookmark?.(),
                     top: $('#guideDetail').scrollTop,
                     sources: root.querySelector('.g-sources').open,
                     leg: chosen,
@@ -24314,8 +24415,9 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
     const iso = (d)=>date(d).toISOString().slice(0, 10);
     const when = (d, time)=>new Date(iso(d) + 'T' + time + ':00+08:00');
     const stamp = (d)=>{
-        let t = date(d);
-        return t.getUTCMonth() + 1 + '月' + t.getUTCDate() + '日';
+        const t = date(d);
+        const year = publicDemo && t.getUTCFullYear() !== date(0).getUTCFullYear() ? t.getUTCFullYear() + '年' : '';
+        return year + (t.getUTCMonth() + 1) + '月' + t.getUTCDate() + '日';
     };
     const weekday = (d)=>'周' + '日一二三四五六'[date(d).getUTCDay()];
     const pending = (e)=>e.openDay != null && Date.now() < when(e.openDay, e.openTime);
@@ -25587,7 +25689,9 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
     async function sync() {
         if (preview) {
             state = await api('/api/state');
+            const crossed = flags !== deadlines();
             refreshUI();
+            if (crossed) refreshOpen();
             return;
         }
         const ver = ++seq;
@@ -25629,7 +25733,8 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
     const deadlines = ()=>events.map((e)=>[
                 pending(e),
                 blocked(e),
-                Date.now() >= when(e.day, e.start)
+                Date.now() >= when(e.day, e.start),
+                publicDemo && Date.now() >= when(e.day, e.end)
             ].join()).join('|') + '|' + state.mine.filter(withdrawalClosed).length;
     flags = deadlines();
     setInterval(()=>{
@@ -26017,6 +26122,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
             if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) modal.close();
         }
     });
+    const mapAddress = ()=>publicDemo ? location.pathname : location.href.split('#')[0];
     let activeId = '', gateChoice = null;
     function route() {
         const id = new URLSearchParams(location.hash.slice(1)).get('event');
@@ -26032,9 +26138,17 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
         if (!item) {
             if (modal.open) modal.close();
             activeId = '';
-            history.replaceState(null, '', location.href.split('#')[0]);
+            history.replaceState(null, '', mapAddress());
             toast('活动未发布或已撤回');
             return;
+        }
+        if (publicDemo) {
+            const path = tideDemo.activityPath(id);
+            if (!new URLSearchParams(location.search).has('date') && path !== tideDemo.activityPath(id, true)) {
+                location.replace(tideDemo.activityPath(id, true));
+                return;
+            }
+            if (location.search + location.hash !== path) history.replaceState(history.state, '', path);
         }
         if (!modal.open || activeId !== id) details(item, true);
     }
@@ -26042,7 +26156,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
     function leaveDetails(tab, sub, result = '') {
         activeId = '';
         const pushed = history.state?.activity;
-        history.replaceState(null, '', location.href.split('#')[0]);
+        history.replaceState(null, '', mapAddress());
         if (pushed) history.back();
         modal.close(result);
         switchTo(tab, sub);
@@ -26082,7 +26196,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
         if (activeId) {
             activeId = '';
             if (history.state?.activity) history.back();
-            else history.replaceState(null, '', location.href.split('#')[0]);
+            else history.replaceState(null, '', mapAddress());
         }
     };
     function groupCards(group) {
@@ -26291,6 +26405,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
         const link = publicDemo && tideDemo.activityLink(e.id, location);
         if (link) return [
             e.title + ' · 山海集（非官方体验）',
+            iso(e.day) + ' ' + e.start + '–' + e.end,
             e.venue + ' · ' + e.place,
             link
         ].join('\n');
@@ -26343,7 +26458,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
         }
         if (!fromUrl && activeId !== e.id) history.pushState({
             activity: true
-        }, '', '#event=' + encodeURIComponent(e.id));
+        }, '', publicDemo ? tideDemo.activityPath(e.id) : '#event=' + encodeURIComponent(e.id));
         activeId = e.id;
         camera.highlight(e.id);
         closePop();
@@ -26425,7 +26540,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
         const verify = unverified.has(e.id);
         const processing = submitting === e.id;
         const unavailable = started || !m && (blocked(e) || pending(e));
-        const action = started ? '活动已开始' : m ? m.status === 'waiting' ? '撤销候补' : '取消报名' : label;
+        const action = publicDemo && Date.now() >= when(e.day, e.end) ? '本场已结束' : started ? '活动已开始' : m ? m.status === 'waiting' ? '撤销候补' : '取消报名' : label;
         const clash = Atlas.conflicts(Atlas.occupied(e, mine(e)), events, state);
         const busy = clash.length ? '<p class="notice conflict">可能与已报名活动「' + clash.map((r)=>escape(r.title)).join('、') + '」时间重叠，请核对班次。</p>' : '';
         const meeting = `<h3 class="sub">报名与集合</h3><p>${escape(e.checkin)}</p>${e.note ? '<p class="notice">' + escape(e.note) + '</p>' : ''}`;
@@ -26454,7 +26569,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
  ${enrolled ? '' : meeting}
  ${e.links.length ? '<h3 class="sub">往届回顾</h3>' : ''}
  ${e.links.filter(([, url])=>/^https:\/\/(?:[\w-]+\.)*sdu\.edu\.cn\/|^https:\/\/mp\.weixin\.qq\.com\//i.test(url)).map(([title, url])=>`<a class="split recap" href="${escape(url)}" target="_blank" rel="noopener noreferrer">${escape(title)}${icon('external', 16)}</a>`).join('')}
- <p class="eventNote">${captions[e.photo] && (photo(e) || photo(e, 1)) ? '往届照片来自山大公开资料，可能与本次示例场地不同。' : ''}${preview ? '非官方体验版。活动为虚构样例，报名仅在本页模拟。' : '活动仅供本地演示，未接入学校系统。'}</p>
+ <p class="eventNote">${captions[e.photo] && (photo(e) || photo(e, 1)) ? '往届照片来自山大公开资料，可能与本次示例场地不同。' : ''}${publicDemo ? '每周更新演示场次，分享链接保留本场日期。报名仅在本页模拟。' : preview ? '非官方体验版。活动为虚构样例，报名仅在本页模拟。' : '活动仅供本地演示，未接入学校系统。'}</p>
  </div>
  <div class="footbar">${favButton(e, false)}<button id="ics" class="act light" aria-label="下载日历文件">${icon('calendar')}<span aria-live="polite">日历</span></button>
  <button id="apply" class="wide act ${m ? 'light' : 'main'}" ${processing || !verify && unavailable ? 'disabled' : ''} ${verify ? 'data-recheck' : ''}>${processing ? '正在处理…' : verify ? '核对当前申请' : action}</button></div>`, 'eventSheet', e.title);
@@ -27647,7 +27762,9 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
             if (invalid(destination)) destination = '';
             if (ribbon.hidden && !editing) return;
             if (editing) closePop();
-            camera.dropTrip();
+            camera.dropTrip({
+                restore: true
+            });
             ribbon.replaceChildren();
             tripActivity = null;
             toast('活动或地点已变更，路线已清除，请重新选择地点');
@@ -27662,22 +27779,23 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
     }
     function leaveRoute() {
         closePop();
-        camera.dropTrip();
+        camera.dropTrip({
+            restore: true
+        });
         $('#finder').focus({
             preventScroll: true
         });
         const item = events.find((e)=>e.id === tripActivity?.id);
         tripActivity = null;
-        if (item) {
-            locateEvent(item);
-            details(item);
-        } else camera.reset();
+        if (item) details(item);
     }
     function finder(venue, returnId = '', fromGuide = false) {
         const ribbon = $('#ribbon');
         if (!fromGuide && (venue || ribbon.hidden)) guide.cancelRoute();
         if (venue) {
-            camera.dropTrip();
+            camera.dropTrip({
+                restore: true
+            });
             tripActivity = returnId ? events.find((e)=>e.id === returnId) : null;
             destination = tripActivity ? CampusGeo.routeKey(tripActivity) : venue;
         } else if (ribbon.hidden) tripActivity = null;
@@ -27755,7 +27873,9 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
                 exit.setAttribute('aria-label', '退出路线，返回校园地点');
                 exit.onclick = ()=>{
                     closePop();
-                    camera.dropTrip();
+                    camera.dropTrip({
+                        restore: true
+                    });
                     if (!guide.resume()) camera.reset();
                 };
             }
@@ -27768,7 +27888,6 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
             destination = to.value;
             closePop();
             shrink();
-            camera.dropTrip();
             report();
             camera.place(sites.get(destination).point);
             $('#editPath').focus({
@@ -27936,9 +28055,11 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
  <a class="split recap" target="_blank" rel="noopener" href="https://hq.qd.sdu.edu.cn/info/1053/1824.htm">学校后勤管理处 · 校园地图${icon('external')}</a>
  <a class="split recap" target="_blank" rel="noopener" href="https://www.qdxq.sdu.edu.cn/info/1698/45638.htm">山东大学（青岛） · 校区地图${icon('external')}</a>
  <h3 class="sub">资料与隐私</h3><p>${preview ? (Object.keys(tideDemo.photos).length ? '' : '本页不含活动照片。') + '点「填入演示资料」即可模拟报名，无需个人信息。报名和排班仅保留在当前页面，刷新后重置，不会发给学校。收藏可保存在此浏览器。工作台可直接体验。' : '往届照片来自山大各单位的公开资料，详见项目来源清单，仅供本地评审。演示请用虚构资料。' + (state.scope ? '当前站点为隔离预演，报名与上游提供的测试身份关联。' : '本机服务器保管报名记录，当前浏览器凭 Cookie 查看自己的报名。组织者在启动终端获取管理码。')}</p>
- <p class="notice">${preview ? '天气仅为场景模拟。日出和日落按校区坐标和日期在本机估算，不读取设备定位。' : '天气数据来自 <a href="https://open-meteo.com/" rel="noopener" target="_blank">Open-Meteo</a>，以校园附近固定坐标查询，不读取设备定位。'}</p></div>`);
+ <p class="notice">${weatherEnabled ? '开启「跟随天气」后，浏览器用固定校区坐标向 <a href="https://open-meteo.com/" rel="noopener noreferrer" target="_blank">Open-Meteo</a> 请求天气和日出日落。天气为附近网格预报，不读取设备定位，不发送报名信息。选择「自动日夜」或手动场景即可停止同步。' : '天气仅为场景模拟。日出和日落按校区坐标和日期在本机估算，不读取设备定位。'}</p></div>`);
     };
-    const weatherPreference = 'shanhai.weather.sync', weatherButton = $('#weather');
+    const weatherEnabled = !preview || publicDemo;
+    const weatherPreference = publicDemo ? 'shanhaiji-web.weather.opt-in' : 'shanhai.weather.sync';
+    const weatherButton = $('#weather');
     const weatherNames = {
         sun: '晴天',
         cloud: '多云',
@@ -28105,7 +28226,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
         }
         const name = weatherNames[mode], value = reading ? reading.temp + '°C' : name;
         const label = request ? '同步中' : reading ? name : manual ? '手动' : '模拟';
-        const source = reading ? '实况 · ' + reading.timestamp + ' 更新' : manual ? '手动模拟' : '本地时刻模拟';
+        const source = reading ? '校区天气 · ' + reading.timestamp + ' 更新' : manual ? '手动模拟' : '本地时刻模拟';
         const description = request ? '同步中 · ' + source : weatherReason ? weatherReason + ' · ' + source : source;
         const title = '天气与场景 · ' + (reading ? value + ' ' : '') + name + ' · ' + description;
         if (weatherButton.title !== title) {
@@ -28144,7 +28265,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
         }
         $('#autoScene').setAttribute('aria-pressed', !manual && !following);
         all('[data-weather]').forEach((b)=>b.setAttribute('aria-pressed', b.dataset.weather === manual));
-        if (!preview) {
+        if (weatherEnabled) {
             const sync = $('#reconnect');
             sync.setAttribute('aria-pressed', following);
             sync.disabled = !!request;
@@ -28152,7 +28273,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
         }
     }
     async function fetchWeather() {
-        if (preview || !following || request || document.hidden) return;
+        if (!weatherEnabled || !following || request || document.hidden) return;
         const controller = new AbortController();
         request = controller;
         weatherReason = '';
@@ -28178,7 +28299,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
             const now = Date.now();
             const { status, reading } = campusWeather.inspect(current, now, times);
             sample = reading ? current : null;
-            if (reading && (!campusWeather.clock(now, daily).synced || campusWeather.clock(now, times).synced)) daily = times;
+            if (campusWeather.clock(now, times).synced) daily = times;
             weatherReason = response.ok ? weatherErrors[status] || '' : '天气服务暂不可用';
         } catch (error) {
             if (request !== controller) return;
@@ -28205,7 +28326,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
         if (!online) stopFollowing();
         manual = mode;
         following = online;
-        if (!preview) {
+        if (weatherEnabled) {
             try {
                 if (online) localStorage.setItem(weatherPreference, 'yes');
                 else localStorage.removeItem(weatherPreference);
@@ -28264,17 +28385,17 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
  </div>
  <div class="sceneModes">
    <button id="autoScene">${icon('clock')}${manual ? '恢复自动' : '自动日夜'}</button>
-   ${preview ? '' : `<button id="reconnect">${icon('refresh')}<span></span></button>`}
+   ${weatherEnabled ? `<button id="reconnect">${icon('refresh')}<span></span></button>` : ''}
  </div>
  <h4>手动场景</h4>
  <div class="sceneChoices">${Object.entries(weatherNames).map(([k, n])=>`<button data-weather="${k}">${icon(k, 21)}${n}</button>`).join('')}</div>
- <p class="weatherHint">${preview ? '日出、日落按校区坐标在本机估算。天气仅为模拟，无实时数据。' : `跟随天气用校区坐标向 <a href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer">Open-Meteo</a> 查询云量、风、降水和日出日落，每 15 分钟更新并记住选择。自动日夜或手动场景停止联网。`}</p>`)) return;
+ <p class="weatherHint">${weatherEnabled ? `「跟随天气」每 15 分钟从 <a href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer">Open-Meteo</a> 同步校区天气和日出日落。记住选择，不读取定位。切换场景可停止。` : '日出、日落按校区坐标在本机估算。天气仅为模拟，无实时数据。'}</p>`)) return;
         if (weatherNotice && weatherNotice === noticeTimer) $('#toast').classList.remove('active');
         renderWeather();
         $('#sunPreview').onclick = playSun;
         all('[data-weather]').forEach((b)=>b.onclick = ()=>selectScene(b.dataset.weather));
         $('#autoScene').onclick = ()=>selectScene('');
-        if (!preview) $('#reconnect').onclick = ()=>selectScene('', true);
+        if (weatherEnabled) $('#reconnect').onclick = ()=>selectScene('', true);
         if (event.detail === 0) (pop.querySelector('[aria-pressed=true]:enabled') || $('#autoScene')).focus();
     };
     renderMap(false);
@@ -28285,7 +28406,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
         if (openingList && mobile()) expand();
     }
     route();
-    if (!preview) try {
+    if (weatherEnabled) try {
         following = localStorage.getItem(weatherPreference) === 'yes';
     } catch  {}
     window.addEventListener('storage', (event)=>{
